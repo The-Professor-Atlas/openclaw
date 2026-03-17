@@ -11,7 +11,6 @@ import { resolveOutboundSendDep } from "openclaw/plugin-sdk/channel-runtime";
 import { buildOutboundBaseSessionKey, normalizeOutboundThreadId } from "openclaw/plugin-sdk/core";
 import { resolveThreadSessionKeys, type RoutePeer } from "openclaw/plugin-sdk/routing";
 import {
-  buildChannelConfigSchema,
   buildComputedAccountStatusSnapshot,
   DEFAULT_ACCOUNT_ID,
   listSlackDirectoryGroupsFromConfig,
@@ -23,7 +22,6 @@ import {
   resolveConfiguredFromRequiredCredentialStatuses,
   resolveSlackGroupRequireMention,
   resolveSlackGroupToolPolicy,
-  SlackConfigSchema,
   createSlackActions,
   type ChannelPlugin,
   type OpenClawConfig,
