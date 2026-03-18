@@ -57,6 +57,7 @@ import {
   restoreSubagentRunsFromDisk,
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { rehydrateSessionStoreEntries, routeResumedRun } from "./subagent-resume.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 
 export type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -651,14 +652,70 @@ function resumeSubagentRun(runId: string) {
     return;
   }
 
-  // Wait for completion again after restart.
+  // Classify the run and route to the appropriate recovery path.
   const cfg = loadConfig();
   const waitTimeoutMs = resolveSubagentWaitTimeoutMs(cfg, entry.runTimeoutSeconds);
+  const handled = routeResumedRun({
+    runId,
+    entry,
+    waitTimeoutMs,
+    onCompleteReplay: async (replayRunId, endedAt) => {
+      await completeSubagentRun({
+        runId: replayRunId,
+        endedAt,
+        outcome: { status: "ok" },
+        reason: SUBAGENT_ENDED_REASON_COMPLETE,
+        sendFarewell: true,
+        accountId: entry.requesterOrigin?.accountId,
+        triggerCleanup: true,
+      });
+    },
+    onCompleteRedispatch: async (redispatchRunId, endedAt, outcome) => {
+      const runOutcome =
+        outcome.status === "error"
+          ? {
+              status: "error" as const,
+              error: (outcome as { status: string; error?: string }).error,
+            }
+          : outcome.status === "timeout"
+            ? { status: "timeout" as const }
+            : { status: "ok" as const };
+      await completeSubagentRun({
+        runId: redispatchRunId,
+        endedAt,
+        outcome: runOutcome,
+        reason:
+          outcome.status === "error" ? SUBAGENT_ENDED_REASON_ERROR : SUBAGENT_ENDED_REASON_COMPLETE,
+        sendFarewell: true,
+        accountId: entry.requesterOrigin?.accountId,
+        triggerCleanup: true,
+      });
+    },
+    onResumeCleanup: (failedRunId) => {
+      resumedRuns.delete(failedRunId);
+      // Schedule a retry so transient wait failures (e.g. RPC disconnect after
+      // successful redispatch) don't leave the run permanently stuck.  The
+      // delay avoids tight retry loops; resumeSubagentRun will re-classify the
+      // run and route it to the appropriate recovery path.
+      const retryDelayMs = MIN_ANNOUNCE_RETRY_DELAY_MS * 2; // 2 s
+      setTimeout(() => {
+        resumeSubagentRun(failedRunId);
+      }, retryDelayMs).unref?.();
+    },
+  });
+  if (handled) {
+    resumedRuns.add(runId);
+    return;
+  }
+
+  // Default: wait for completion (covers cases where the gateway dedupe cache
+  // still has a valid snapshot, or agent.wait returns a timeout result that
+  // completeSubagentRun can handle).
   void waitForSubagentCompletion(runId, waitTimeoutMs);
   resumedRuns.add(runId);
 }
 
-function restoreSubagentRunsOnce() {
+async function restoreSubagentRunsOnce(): Promise<void> {
   if (restoreAttempted) {
     return;
   }
@@ -671,18 +728,40 @@ function restoreSubagentRunsOnce() {
     if (restoredCount === 0) {
       return;
     }
+    // Snapshot the set of run IDs loaded from disk BEFORE any async work.
+    // Runs inserted into subagentRuns after this point (fresh spawns during
+    // the rehydration/reconciliation window) must NOT be swept into the
+    // startup resume/recovery logic — they are actively running and would be
+    // misclassified as `resumable-fresh`, causing duplicate side effects.
+    const restoredRunIds = new Set(subagentRuns.keys());
+    // Ordering: rehydrateSessionStoreEntries MUST run before
+    // reconcileOrphanedRestoredRuns.  The rehydration step injects synthetic
+    // session-store entries for runs whose store write fell inside the ~400 ms
+    // race window between sessions_spawn returning and the first store write
+    // completing.  reconcileOrphanedRestoredRuns reads the session store to
+    // determine the orphan reason; if it runs first it will mis-classify these
+    // runs as "missing-session-entry" orphans and prune them incorrectly.
+    // rehydrateSessionStoreEntries is async (writes via updateSessionStore to
+    // serialise concurrent store writers during startup through the lock).
+    await rehydrateSessionStoreEntries(subagentRuns);
     if (reconcileOrphanedRestoredRuns()) {
       persistSubagentRuns();
     }
     if (subagentRuns.size === 0) {
       return;
     }
-    // Resume pending work.
+    // Resume pending work — only for runs that were present in the snapshot.
+    // Runs added after the snapshot (fresh spawns during the restore window)
+    // are excluded to prevent misclassification (#2950160020).
     ensureListener();
     if ([...subagentRuns.values()].some((entry) => entry.archiveAtMs)) {
       startSweeper();
     }
-    for (const runId of subagentRuns.keys()) {
+    for (const runId of restoredRunIds) {
+      // Skip if the run was pruned by reconcileOrphanedRestoredRuns.
+      if (!subagentRuns.has(runId)) {
+        continue;
+      }
       resumeSubagentRun(runId);
     }
 
@@ -1182,12 +1261,15 @@ export function registerSubagentRun(params: {
   label?: string;
   model?: string;
   workspaceDir?: string;
+  spawnDepth?: number;
   runTimeoutSeconds?: number;
   expectsCompletionMessage?: boolean;
   spawnMode?: "run" | "session";
   attachmentsDir?: string;
   attachmentsRootDir?: string;
   retainAttachmentsOnKeep?: boolean;
+  extraSystemPrompt?: string;
+  thinking?: string;
 }) {
   const now = Date.now();
   const cfg = loadConfig();
@@ -1212,6 +1294,7 @@ export function registerSubagentRun(params: {
     label: params.label,
     model: params.model,
     workspaceDir: params.workspaceDir,
+    spawnDepth: params.spawnDepth,
     runTimeoutSeconds,
     createdAt: now,
     startedAt: now,
@@ -1221,6 +1304,8 @@ export function registerSubagentRun(params: {
     attachmentsDir: params.attachmentsDir,
     attachmentsRootDir: params.attachmentsRootDir,
     retainAttachmentsOnKeep: params.retainAttachmentsOnKeep,
+    extraSystemPrompt: params.extraSystemPrompt,
+    thinking: params.thinking,
   });
   ensureListener();
   persistSubagentRuns();
@@ -1495,5 +1580,5 @@ export function listDescendantRunsForRequester(rootSessionKey: string): Subagent
 }
 
 export function initSubagentRegistry() {
-  restoreSubagentRunsOnce();
+  void restoreSubagentRunsOnce();
 }
