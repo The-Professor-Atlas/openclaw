@@ -1,7 +1,10 @@
-import { AllowFromListSchema, DmPolicySchema } from "openclaw/plugin-sdk/channel-config-schema";
+import {
+  AllowFromListSchema,
+  DmPolicySchema,
+  MarkdownConfigSchema,
+  buildChannelConfigSchema,
+} from "openclaw/plugin-sdk/nostr";
 import { z } from "zod";
-import { buildChannelConfigSchema } from "../../../src/channels/plugins/config-schema.js";
-import { MarkdownConfigSchema } from "../../../src/config/zod-schema.core.js";
 
 /**
  * Validates https:// URLs only (no javascript:, data:, file:, etc.)

@@ -11,6 +11,8 @@ export const openaiCodexCatalogEntries = [
 export const expectedAugmentedOpenaiCodexCatalogEntries = [
   { provider: "openai", id: "gpt-5.4", name: "gpt-5.4" },
   { provider: "openai", id: "gpt-5.4-pro", name: "gpt-5.4-pro" },
+  { provider: "openai", id: "gpt-5.4-mini", name: "gpt-5.4-mini" },
+  { provider: "openai", id: "gpt-5.4-nano", name: "gpt-5.4-nano" },
   {
     provider: "openai-codex",
     id: "gpt-5.4",
@@ -18,8 +20,6 @@ export const expectedAugmentedOpenaiCodexCatalogEntries = [
     contextWindow: 1_050_000,
     maxTokens: 128_000,
   },
-  { provider: "openai", id: "gpt-5.4-mini", name: "gpt-5.4-mini" },
-  { provider: "openai", id: "gpt-5.4-nano", name: "gpt-5.4-nano" },
   {
     provider: "openai-codex",
     id: "gpt-5.3-codex-spark",
